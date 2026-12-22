@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./app/Resources/AppIcon.png" width="128" height="128" alt="QuickRecorder RS Icon" />
+</p>
+
 # QuickRecorder RS
 
 基于 **Rust 核心引擎** 与原生 **ScreenCaptureKit + AVFoundation** 桥接重构的轻量级 macOS 录屏工具，原生适配 **Intel (`x86_64`)** 和 **Apple Silicon (`arm64` / M 系列)** 芯片。

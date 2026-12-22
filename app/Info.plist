@@ -8,6 +8,8 @@
     <string>QuickRecorder RS</string>
     <key>CFBundleExecutable</key>
     <string>QuickRecorderRS</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.dujp.quickrecorder-rs</string>
     <key>CFBundleInfoDictionaryVersion</key>

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./app/Resources/AppIcon.png" width="128" height="128" alt="QuickRecorder RS Icon" />
+</p>
+
 # QuickRecorder RS
 
 A lightweight, modernized screen recorder for macOS rewritten with a **Rust core engine** and native **ScreenCaptureKit + AVFoundation** capture bridge — built to run natively on both **Intel (`x86_64`)** and **Apple Silicon (`arm64`)** Macs.

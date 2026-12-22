@@ -47,6 +47,7 @@ jobs:
           (cd app && swift build -c release --arch ${{ matrix.arch }})
           cp "app/.build/release/QuickRecorderRS" "dist/QuickRecorder RS.app/Contents/MacOS/QuickRecorderRS"
           cp "target/${{ matrix.target }}/release/qr-rs" "dist/QuickRecorder RS.app/Contents/Resources/Tools/qr-rs"
+          cp "app/Resources/AppIcon.icns" "dist/QuickRecorder RS.app/Contents/Resources/AppIcon.icns"
           cp LICENSE "dist/QuickRecorder RS.app/Contents/Resources/LICENSE"
           chmod +x "dist/QuickRecorder RS.app/Contents/MacOS/QuickRecorderRS" "dist/QuickRecorder RS.app/Contents/Resources/Tools/qr-rs"
           codesign --force --options runtime --sign - "dist/QuickRecorder RS.app/Contents/Resources/Tools/qr-rs"

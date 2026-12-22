@@ -47,6 +47,9 @@ mkdir -p "${APP_BUNDLE}/Contents/Resources/Tools"
 cp "${ROOT_DIR}/app/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
 cp "${APP_BIN_SRC}" "${APP_BUNDLE}/Contents/MacOS/QuickRecorderRS"
 cp "${ENGINE_BIN_SRC}" "${APP_BUNDLE}/Contents/Resources/Tools/qr-rs"
+if [[ -f "${ROOT_DIR}/app/Resources/AppIcon.icns" ]]; then
+    cp "${ROOT_DIR}/app/Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
+fi
 chmod +x "${APP_BUNDLE}/Contents/MacOS/QuickRecorderRS" "${APP_BUNDLE}/Contents/Resources/Tools/qr-rs"
 cp "${ROOT_DIR}/LICENSE" "${APP_BUNDLE}/Contents/Resources/LICENSE"
 
