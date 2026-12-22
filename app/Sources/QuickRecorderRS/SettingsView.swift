@@ -69,6 +69,8 @@ struct SettingsView: View {
                         set: { state.config?.includeMenuBar = $0 }
                     ))
 
+                    Toggle("Show Floating Control Bar While Recording", isOn: $state.showFloatingBar)
+
                     TextField("Output Folder", text: Binding(
                         get: { cfg.outputDir },
                         set: { state.config?.outputDir = $0 }

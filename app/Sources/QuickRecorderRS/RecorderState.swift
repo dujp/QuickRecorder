@@ -24,6 +24,13 @@ final class RecorderState: ObservableObject {
     @Published var lastError: String?
     @Published var showSettings = false
     @Published var isBusy = false
+    @Published var showFloatingBar: Bool = UserDefaults.standard.object(forKey: "showFloatingBar") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(showFloatingBar, forKey: "showFloatingBar")
+        }
+    }
+
+    var onStatusChange: ((RecordingStatus) -> Void)?
 
     private var pollTimer: Timer?
 
@@ -107,6 +114,10 @@ final class RecorderState: ObservableObject {
     func refreshStatus() async {
         if let st = try? await client.call(op: "status", as: RecordingStatus.self) {
             self.status = st
+            onStatusChange?(st)
+            if st.phase == "idle" {
+                FloatingControlBarController.shared.hide()
+            }
         }
     }
 
@@ -174,6 +185,11 @@ final class RecorderState: ObservableObject {
 
         do {
             self.status = try await client.call(op: "start-recording", payload: payload, as: RecordingStatus.self)
+            onStatusChange?(self.status)
+            if showFloatingBar {
+                FloatingControlBarController.shared.show(state: self)
+                NSApp.windows.first(where: { $0.title == "QuickRecorder RS" })?.orderOut(nil)
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -183,6 +199,7 @@ final class RecorderState: ObservableObject {
         let op = status.phase == "paused" ? "resume-recording" : "pause-recording"
         do {
             self.status = try await client.call(op: op, as: RecordingStatus.self)
+            onStatusChange?(self.status)
         } catch {
             lastError = error.localizedDescription
         }
@@ -196,6 +213,7 @@ final class RecorderState: ObservableObject {
                 payload: ["muted": nextMuted],
                 as: RecordingStatus.self
             )
+            onStatusChange?(self.status)
         } catch {
             lastError = error.localizedDescription
         }
@@ -204,6 +222,10 @@ final class RecorderState: ObservableObject {
     func stopRecording() async {
         do {
             self.status = try await client.call(op: "stop-recording", as: RecordingStatus.self)
+            FloatingControlBarController.shared.hide()
+            onStatusChange?(self.status)
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first(where: { $0.title == "QuickRecorder RS" })?.makeKeyAndOrderFront(nil)
             if let path = status.outputPath {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
             }
