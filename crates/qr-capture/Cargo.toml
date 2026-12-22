@@ -1,0 +1,12 @@
+[package]
+name = "qr-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+qr-core = { path = "../qr-core" }
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true

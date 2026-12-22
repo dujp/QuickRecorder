@@ -1,0 +1,7 @@
+/target
+/app/.build
+/dist
+.DS_Store
+*.swp
+*.swo
+*.log

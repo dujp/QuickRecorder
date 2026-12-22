@@ -1,0 +1,60 @@
+name: Build & Test (Intel + Apple Silicon)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: apple-silicon-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - name: intel-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Run Rust tests
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Build Rust release binary
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Run Swift tests
+        working-directory: app
+        run: swift test
+
+      - name: Package QuickRecorder RS.app
+        run: |
+          mkdir -p "dist/QuickRecorder RS.app/Contents/MacOS" "dist/QuickRecorder RS.app/Contents/Resources/Tools"
+          cp app/Info.plist "dist/QuickRecorder RS.app/Contents/Info.plist"
+          (cd app && swift build -c release --arch ${{ matrix.arch }})
+          cp "app/.build/release/QuickRecorderRS" "dist/QuickRecorder RS.app/Contents/MacOS/QuickRecorderRS"
+          cp "target/${{ matrix.target }}/release/qr-rs" "dist/QuickRecorder RS.app/Contents/Resources/Tools/qr-rs"
+          cp LICENSE "dist/QuickRecorder RS.app/Contents/Resources/LICENSE"
+          chmod +x "dist/QuickRecorder RS.app/Contents/MacOS/QuickRecorderRS" "dist/QuickRecorder RS.app/Contents/Resources/Tools/qr-rs"
+          codesign --force --options runtime --sign - "dist/QuickRecorder RS.app/Contents/Resources/Tools/qr-rs"
+          codesign --force --options runtime --entitlements app/QuickRecorderRS.entitlements --sign - "dist/QuickRecorder RS.app"
+          (cd dist && zip -r "QuickRecorder-RS-${{ matrix.arch }}.zip" "QuickRecorder RS.app")
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickRecorder-RS-${{ matrix.arch }}
+          path: dist/QuickRecorder-RS-${{ matrix.arch }}.zip
