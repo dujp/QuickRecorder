@@ -134,6 +134,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quitItem)
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard let state = state else { return }
+        Task { @MainActor in
+            await state.refreshSources()
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             FloatingControlBarController.shared.hide()

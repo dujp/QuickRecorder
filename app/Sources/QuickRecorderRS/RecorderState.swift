@@ -106,6 +106,10 @@ final class RecorderState: ObservableObject {
     func requestPermissions() async {
         do {
             self.permissions = try await client.call(op: "request-permissions", as: PermissionStatus.self)
+            if !permissions.screenRecording,
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
         } catch {
             lastError = error.localizedDescription
         }

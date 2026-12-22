@@ -255,7 +255,9 @@ char *qr_list_windows_json(void) {
                 NSString *bundle = win.owningApplication.bundleIdentifier ?: @"";
                 if ([excludedBundles containsObject:bundle]) continue;
                 if (selfBundle.length > 0 && [bundle isEqualToString:selfBundle]) continue;
+                if ([bundle isEqualToString:@"com.dujp.quickrecorder-rs"]) continue;
                 NSString *appName = win.owningApplication.applicationName ?: @"";
+                if ([appName isEqualToString:@"QuickRecorder RS"] || [appName isEqualToString:@"QuickRecorderRS"]) continue;
                 NSString *title = win.title ?: @"";
                 if (title.length == 0 && appName.length == 0) continue;
                 pid_t pid = win.owningApplication.processID;
@@ -310,6 +312,7 @@ char *qr_list_windows_json(void) {
                 CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &f);
                 if (f.size.width < 120 || f.size.height < 80) continue;
                 NSString *owner = info[(id)kCGWindowOwnerName] ?: @"";
+                if ([owner isEqualToString:@"QuickRecorder RS"] || [owner isEqualToString:@"QuickRecorderRS"]) continue;
                 NSString *title = info[(id)kCGWindowName] ?: @"";
                 NSNumber *wid = info[(id)kCGWindowNumber] ?: @(0);
                 NSNumber *pidNum = info[(id)kCGWindowOwnerPID] ?: @(0);

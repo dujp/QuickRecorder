@@ -93,10 +93,15 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Image(systemName: "lock.shield")
                 .foregroundColor(.orange)
-            Text("Grant Screen Recording permission to preview live display & window thumbnails.")
-                .font(.caption)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Screen Recording permission required for live thumbnails & recording.")
+                    .font(.caption.weight(.medium))
+                Text("After enabling in System Settings, quit & reopen QuickRecorder RS (if rebuilt, remove old entry with − first).")
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+            }
             Spacer()
-            Button("Grant") {
+            Button("Open Settings") {
                 Task { await state.requestPermissions() }
             }
             .controlSize(.small)
