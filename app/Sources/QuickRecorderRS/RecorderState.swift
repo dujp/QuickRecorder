@@ -188,6 +188,19 @@ final class RecorderState: ObservableObject {
         }
     }
 
+    func toggleMicMute() async {
+        let nextMuted = !status.isMicMuted
+        do {
+            self.status = try await client.call(
+                op: "set-mic-muted",
+                payload: ["muted": nextMuted],
+                as: RecordingStatus.self
+            )
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     func stopRecording() async {
         do {
             self.status = try await client.call(op: "stop-recording", as: RecordingStatus.self)

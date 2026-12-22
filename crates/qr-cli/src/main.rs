@@ -311,6 +311,10 @@ fn handle_request(req: Request) -> Response {
             Ok(st) => Response::ok(id, &st),
             Err(e) => Response::err(id, "capture_error", e.to_string()),
         },
+        Command::SetMicMuted { muted } => match qr_capture::set_mic_muted(muted) {
+            Ok(st) => Response::ok(id, &st),
+            Err(e) => Response::err(id, "capture_error", e.to_string()),
+        },
         Command::Status => match qr_capture::status() {
             Ok(st) => Response::ok(id, &st),
             Err(e) => Response::err(id, "status_error", e.to_string()),

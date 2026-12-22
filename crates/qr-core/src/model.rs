@@ -10,6 +10,8 @@ pub struct DisplayInfo {
     pub y: f64,
     pub is_main: bool,
     pub scale_factor: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_b64: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +26,10 @@ pub struct WindowInfo {
     pub width: f64,
     pub height: f64,
     pub is_on_screen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_b64: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,6 +37,10 @@ pub struct AppInfo {
     pub bundle_id: String,
     pub name: String,
     pub pid: i32,
+    #[serde(default)]
+    pub window_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_b64: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,6 +79,10 @@ pub struct RecordingStatus {
     pub height: u32,
     pub codec: Option<String>,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub is_mic_muted: bool,
+    #[serde(default)]
+    pub free_disk_bytes: u64,
 }
 
 impl Default for RecordingStatus {
@@ -84,6 +98,8 @@ impl Default for RecordingStatus {
             height: 0,
             codec: None,
             last_error: None,
+            is_mic_muted: false,
+            free_disk_bytes: 0,
         }
     }
 }

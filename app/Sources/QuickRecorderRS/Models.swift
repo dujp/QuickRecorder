@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 struct ArchInfo: Codable, Equatable {
@@ -50,12 +51,18 @@ struct DisplayInfo: Codable, Identifiable, Hashable {
     let y: Double
     let isMain: Bool
     let scaleFactor: Double
+    let thumbnailB64: String?
 
     enum CodingKeys: String, CodingKey {
         case displayId = "display_id"
         case name, width, height, x, y
         case isMain = "is_main"
         case scaleFactor = "scale_factor"
+        case thumbnailB64 = "thumbnail_b64"
+    }
+
+    var thumbnailImage: NSImage? {
+        decodeBase64Image(thumbnailB64)
     }
 }
 
@@ -71,6 +78,8 @@ struct WindowInfo: Codable, Identifiable, Hashable {
     let width: Double
     let height: Double
     let isOnScreen: Bool
+    let thumbnailB64: String?
+    let iconB64: String?
 
     enum CodingKeys: String, CodingKey {
         case windowId = "window_id"
@@ -79,6 +88,16 @@ struct WindowInfo: Codable, Identifiable, Hashable {
         case bundleId = "bundle_id"
         case pid, x, y, width, height
         case isOnScreen = "is_on_screen"
+        case thumbnailB64 = "thumbnail_b64"
+        case iconB64 = "icon_b64"
+    }
+
+    var thumbnailImage: NSImage? {
+        decodeBase64Image(thumbnailB64)
+    }
+
+    var iconImage: NSImage? {
+        decodeBase64Image(iconB64)
     }
 }
 
@@ -87,10 +106,27 @@ struct AppInfo: Codable, Identifiable, Hashable {
     let bundleId: String
     let name: String
     let pid: Int32
+    let windowCount: UInt32
+    let iconB64: String?
 
     enum CodingKeys: String, CodingKey {
         case bundleId = "bundle_id"
         case name, pid
+        case windowCount = "window_count"
+        case iconB64 = "icon_b64"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bundleId = try c.decode(String.self, forKey: .bundleId)
+        name = try c.decode(String.self, forKey: .name)
+        pid = try c.decode(Int32.self, forKey: .pid)
+        windowCount = try c.decodeIfPresent(UInt32.self, forKey: .windowCount) ?? 0
+        iconB64 = try c.decodeIfPresent(String.self, forKey: .iconB64)
+    }
+
+    var iconImage: NSImage? {
+        decodeBase64Image(iconB64)
     }
 }
 
@@ -160,6 +196,8 @@ struct RecordingStatus: Codable, Equatable {
     let height: UInt32
     let codec: String?
     let lastError: String?
+    let isMicMuted: Bool
+    let freeDiskBytes: UInt64
 
     static let idle = RecordingStatus(
         phase: "idle",
@@ -171,7 +209,9 @@ struct RecordingStatus: Codable, Equatable {
         width: 0,
         height: 0,
         codec: nil,
-        lastError: nil
+        lastError: nil,
+        isMicMuted: false,
+        freeDiskBytes: 0
     )
 
     enum CodingKeys: String, CodingKey {
@@ -183,6 +223,52 @@ struct RecordingStatus: Codable, Equatable {
         case bytesWritten = "bytes_written"
         case width, height, codec
         case lastError = "last_error"
+        case isMicMuted = "is_mic_muted"
+        case freeDiskBytes = "free_disk_bytes"
+    }
+
+    init(
+        phase: String,
+        elapsedSeconds: Double,
+        outputPath: String?,
+        frameCount: UInt64,
+        audioSampleCount: UInt64,
+        bytesWritten: UInt64,
+        width: UInt32,
+        height: UInt32,
+        codec: String?,
+        lastError: String?,
+        isMicMuted: Bool = false,
+        freeDiskBytes: UInt64 = 0
+    ) {
+        self.phase = phase
+        self.elapsedSeconds = elapsedSeconds
+        self.outputPath = outputPath
+        self.frameCount = frameCount
+        self.audioSampleCount = audioSampleCount
+        self.bytesWritten = bytesWritten
+        self.width = width
+        self.height = height
+        self.codec = codec
+        self.lastError = lastError
+        self.isMicMuted = isMicMuted
+        self.freeDiskBytes = freeDiskBytes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        phase = try c.decode(String.self, forKey: .phase)
+        elapsedSeconds = try c.decode(Double.self, forKey: .elapsedSeconds)
+        outputPath = try c.decodeIfPresent(String.self, forKey: .outputPath)
+        frameCount = try c.decode(UInt64.self, forKey: .frameCount)
+        audioSampleCount = try c.decode(UInt64.self, forKey: .audioSampleCount)
+        bytesWritten = try c.decode(UInt64.self, forKey: .bytesWritten)
+        width = try c.decode(UInt32.self, forKey: .width)
+        height = try c.decode(UInt32.self, forKey: .height)
+        codec = try c.decodeIfPresent(String.self, forKey: .codec)
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        isMicMuted = try c.decodeIfPresent(Bool.self, forKey: .isMicMuted) ?? false
+        freeDiskBytes = try c.decodeIfPresent(UInt64.self, forKey: .freeDiskBytes) ?? 0
     }
 }
 
@@ -203,6 +289,13 @@ enum CaptureTab: String, CaseIterable, Identifiable {
         case .audio: return "waveform"
         }
     }
+}
+
+func decodeBase64Image(_ b64: String?) -> NSImage? {
+    guard let b64 = b64, !b64.isEmpty, let data = Data(base64Encoded: b64) else {
+        return nil
+    }
+    return NSImage(data: data)
 }
 
 func formatDuration(_ seconds: Double) -> String {

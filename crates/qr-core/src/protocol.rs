@@ -34,6 +34,9 @@ pub enum Command {
     PauseRecording,
     ResumeRecording,
     StopRecording,
+    SetMicMuted {
+        muted: bool,
+    },
     Status,
     OpenOutputDir,
 }

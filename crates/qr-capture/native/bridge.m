@@ -14,33 +14,101 @@
 #include <string.h>
 
 static char *qr_dup_nsstring(NSString *str) {
-    if (!str) {
-        str = @"";
-    }
+    if (!str) str = @"";
     const char *utf8 = [str UTF8String];
-    if (!utf8) {
-        utf8 = "";
-    }
-    return strdup(utf8);
+    return strdup(utf8 ? utf8 : "");
 }
 
 static char *qr_json_string(id obj) {
-    if (!obj) {
-        return strdup("null");
-    }
+    if (!obj) return strdup("null");
     NSError *err = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:obj options:0 error:&err];
-    if (!data || err) {
-        return strdup("null");
-    }
+    if (!data || err) return strdup("null");
     NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
     return qr_dup_nsstring(str);
 }
 
 void qr_free_string(char *ptr) {
-    if (ptr) {
-        free(ptr);
+    if (ptr) free(ptr);
+}
+
+// ============================================================================
+// Thumbnail & Icon Encoding Helpers (for visual window/display/app cards)
+// ============================================================================
+
+static NSString *qr_jpeg_b64_from_cgimage(CGImageRef img, CGFloat maxWidth, CGFloat quality) {
+    if (!img) return nil;
+    size_t origW = CGImageGetWidth(img);
+    size_t origH = CGImageGetHeight(img);
+    if (origW < 4 || origH < 4) return nil;
+
+    CGFloat scale = (origW > (size_t)maxWidth) ? (maxWidth / (CGFloat)origW) : 1.0;
+    size_t targetW = MAX(1, (size_t)(origW * scale));
+    size_t targetH = MAX(1, (size_t)(origH * scale));
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, targetW, targetH, 8, targetW * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, targetW, targetH), img);
+    CGImageRef scaled = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!scaled) return nil;
+
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:scaled];
+    CGImageRelease(scaled);
+    NSData *jpeg = [rep representationUsingType:NSBitmapImageFileTypeJPEG
+                                       properties:@{NSImageCompressionFactor: @(quality)}];
+    if (!jpeg || jpeg.length == 0) return nil;
+    return [jpeg base64EncodedStringWithOptions:0];
+}
+
+static NSString *qr_icon_b64_for_pid(pid_t pid, CGFloat sizePx) {
+    if (pid <= 0) return nil;
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSImage *icon = app.icon;
+    if (!icon) return nil;
+
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL
+                      pixelsWide:(NSInteger)sizePx
+                      pixelsHigh:(NSInteger)sizePx
+                   bitsPerSample:8
+                 samplesPerPixel:4
+                        hasAlpha:YES
+                        isPlanar:NO
+                  colorSpaceName:NSDeviceRGBColorSpace
+                     bytesPerRow:0
+                    bitsPerPixel:0];
+    if (!rep) return nil;
+    rep.size = NSMakeSize(sizePx, sizePx);
+
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+    [icon drawInRect:NSMakeRect(0, 0, sizePx, sizePx)
+            fromRect:NSZeroRect
+           operation:NSCompositingOperationCopy
+            fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if (!png || png.length == 0) return nil;
+    return [png base64EncodedStringWithOptions:0];
+}
+
+static uint64_t qr_free_disk_bytes_for_path(NSString *path) {
+    if (path.length == 0) path = NSHomeDirectory();
+    NSString *probe = path;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    while (probe.length > 1 && ![fm fileExistsAtPath:probe]) {
+        probe = [probe stringByDeletingLastPathComponent];
     }
+    NSDictionary *attrs = [fm attributesOfFileSystemForPath:probe error:nil];
+    NSNumber *freeNum = attrs[NSFileSystemFreeSize];
+    return freeNum ? freeNum.unsignedLongLongValue : 0;
 }
 
 static NSDictionary *qr_permissions_dict(void) {
@@ -107,9 +175,7 @@ static NSString *qr_display_name(CGDirectDisplayID displayID) {
         NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
         if (num && num.unsignedIntValue == displayID) {
             if (@available(macOS 10.15, *)) {
-                if (screen.localizedName.length > 0) {
-                    return screen.localizedName;
-                }
+                if (screen.localizedName.length > 0) return screen.localizedName;
             }
         }
     }
@@ -132,12 +198,21 @@ char *qr_list_displays_json(void) {
         CGDirectDisplayID mainID = CGMainDisplayID();
         CGDirectDisplayID ids[32];
         uint32_t count = 0;
+        BOOL hasPerm = CGPreflightScreenCaptureAccess();
         if (CGGetActiveDisplayList(32, ids, &count) == kCGErrorSuccess && count > 0) {
             for (uint32_t i = 0; i < count; i++) {
                 CGDirectDisplayID did = ids[i];
                 CGRect bounds = CGDisplayBounds(did);
                 double scale = qr_display_scale(did);
-                [arr addObject:@{
+                NSString *thumb = nil;
+                if (hasPerm) {
+                    CGImageRef img = CGDisplayCreateImage(did);
+                    if (img) {
+                        thumb = qr_jpeg_b64_from_cgimage(img, 360.0, 0.7);
+                        CGImageRelease(img);
+                    }
+                }
+                NSMutableDictionary *d = [@{
                     @"display_id": @(did),
                     @"name": qr_display_name(did),
                     @"width": @((uint32_t)CGRectGetWidth(bounds)),
@@ -146,7 +221,9 @@ char *qr_list_displays_json(void) {
                     @"y": @(bounds.origin.y),
                     @"is_main": [NSNumber numberWithBool:(did == mainID)],
                     @"scale_factor": @(scale),
-                }];
+                } mutableCopy];
+                if (thumb) d[@"thumbnail_b64"] = thumb;
+                [arr addObject:d];
             }
         }
         return qr_json_string(arr);
@@ -165,30 +242,58 @@ char *qr_list_windows_json(void) {
             @"com.apple.systemuiserver",
             @"com.apple.WindowManager",
         ]];
+        NSString *selfBundle = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
+        BOOL hasPerm = CGPreflightScreenCaptureAccess();
+        NSMutableDictionary<NSNumber *, NSString *> *iconCache = [NSMutableDictionary dictionary];
 
         SCShareableContent *content = qr_fetch_shareable_content(nil);
         if (content) {
             for (SCWindow *win in content.windows) {
                 if (!win.isOnScreen) continue;
                 CGRect f = win.frame;
-                if (f.size.width < 100 || f.size.height < 60) continue;
+                if (f.size.width < 120 || f.size.height < 80) continue;
                 NSString *bundle = win.owningApplication.bundleIdentifier ?: @"";
                 if ([excludedBundles containsObject:bundle]) continue;
+                if (selfBundle.length > 0 && [bundle isEqualToString:selfBundle]) continue;
                 NSString *appName = win.owningApplication.applicationName ?: @"";
                 NSString *title = win.title ?: @"";
                 if (title.length == 0 && appName.length == 0) continue;
-                [arr addObject:@{
+                pid_t pid = win.owningApplication.processID;
+
+                NSString *thumb = nil;
+                if (hasPerm && arr.count < 24) {
+                    CGImageRef img = CGWindowListCreateImage(
+                        CGRectNull,
+                        kCGWindowListOptionIncludingWindow,
+                        win.windowID,
+                        kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution
+                    );
+                    if (img) {
+                        thumb = qr_jpeg_b64_from_cgimage(img, 320.0, 0.65);
+                        CGImageRelease(img);
+                    }
+                }
+                NSString *icon = iconCache[@(pid)];
+                if (!icon) {
+                    icon = qr_icon_b64_for_pid(pid, 48.0);
+                    if (icon) iconCache[@(pid)] = icon;
+                }
+
+                NSMutableDictionary *d = [@{
                     @"window_id": @(win.windowID),
                     @"title": title.length > 0 ? title : appName,
                     @"app_name": appName,
                     @"bundle_id": bundle,
-                    @"pid": @(win.owningApplication.processID),
+                    @"pid": @(pid),
                     @"x": @(f.origin.x),
                     @"y": @(f.origin.y),
                     @"width": @(f.size.width),
                     @"height": @(f.size.height),
-                    @"is_on_screen": @(YES),
-                }];
+                    @"is_on_screen": [NSNumber numberWithBool:YES],
+                } mutableCopy];
+                if (thumb) d[@"thumbnail_b64"] = thumb;
+                if (icon) d[@"icon_b64"] = icon;
+                [arr addObject:d];
             }
             return qr_json_string(arr);
         }
@@ -203,23 +308,33 @@ char *qr_list_windows_json(void) {
                 NSDictionary *boundsDict = info[(id)kCGWindowBounds];
                 CGRect f = CGRectZero;
                 CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &f);
-                if (f.size.width < 100 || f.size.height < 60) continue;
+                if (f.size.width < 120 || f.size.height < 80) continue;
                 NSString *owner = info[(id)kCGWindowOwnerName] ?: @"";
                 NSString *title = info[(id)kCGWindowName] ?: @"";
                 NSNumber *wid = info[(id)kCGWindowNumber] ?: @(0);
-                NSNumber *pid = info[(id)kCGWindowOwnerPID] ?: @(0);
-                [arr addObject:@{
+                NSNumber *pidNum = info[(id)kCGWindowOwnerPID] ?: @(0);
+                pid_t pid = pidNum.intValue;
+
+                NSString *icon = iconCache[@(pid)];
+                if (!icon) {
+                    icon = qr_icon_b64_for_pid(pid, 48.0);
+                    if (icon) iconCache[@(pid)] = icon;
+                }
+
+                NSMutableDictionary *d = [@{
                     @"window_id": wid,
                     @"title": title.length > 0 ? title : owner,
                     @"app_name": owner,
                     @"bundle_id": @"",
-                    @"pid": pid,
+                    @"pid": pidNum,
                     @"x": @(f.origin.x),
                     @"y": @(f.origin.y),
                     @"width": @(f.size.width),
                     @"height": @(f.size.height),
-                    @"is_on_screen": @(YES),
-                }];
+                    @"is_on_screen": [NSNumber numberWithBool:YES],
+                } mutableCopy];
+                if (icon) d[@"icon_b64"] = icon;
+                [arr addObject:d];
             }
         }
         return qr_json_string(arr);
@@ -228,6 +343,25 @@ char *qr_list_windows_json(void) {
 
 char *qr_list_apps_json(void) {
     @autoreleasepool {
+        // Count visible windows per PID so app cards can display window counts.
+        NSMutableDictionary<NSNumber *, NSNumber *> *winCounts = [NSMutableDictionary dictionary];
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+        if (list) {
+            NSArray *wins = CFBridgingRelease(list);
+            for (NSDictionary *info in wins) {
+                NSNumber *layer = info[(id)kCGWindowLayer];
+                if (layer && layer.intValue != 0) continue;
+                NSDictionary *boundsDict = info[(id)kCGWindowBounds];
+                CGRect f = CGRectZero;
+                CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)boundsDict, &f);
+                if (f.size.width < 100 || f.size.height < 60) continue;
+                NSNumber *pidNum = info[(id)kCGWindowOwnerPID];
+                if (pidNum) {
+                    winCounts[pidNum] = @(winCounts[pidNum].unsignedIntValue + 1);
+                }
+            }
+        }
+
         NSMutableArray *arr = [NSMutableArray array];
         NSMutableSet *seen = [NSMutableSet set];
         for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
@@ -235,13 +369,21 @@ char *qr_list_apps_json(void) {
             NSString *bid = app.bundleIdentifier ?: @"";
             if (bid.length == 0 || [seen containsObject:bid]) continue;
             [seen addObject:bid];
-            [arr addObject:@{
+            NSString *icon = qr_icon_b64_for_pid(app.processIdentifier, 64.0);
+            uint32_t wc = winCounts[@(app.processIdentifier)].unsignedIntValue;
+            NSMutableDictionary *d = [@{
                 @"bundle_id": bid,
                 @"name": app.localizedName ?: bid,
                 @"pid": @(app.processIdentifier),
-            }];
+                @"window_count": @(wc),
+            } mutableCopy];
+            if (icon) d[@"icon_b64"] = icon;
+            [arr addObject:d];
         }
         [arr sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            uint32_t wa = [a[@"window_count"] unsignedIntValue];
+            uint32_t wb = [b[@"window_count"] unsignedIntValue];
+            if (wa != wb) return wa > wb ? NSOrderedAscending : NSOrderedDescending;
             return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
         }];
         return qr_json_string(arr);
@@ -283,7 +425,16 @@ char *qr_list_audio_devices_json(void) {
 
 // ============================================================================
 // Screen Recording Engine (ScreenCaptureKit + AVAssetWriter)
+// Includes community PR improvements:
+// - #276 movieFragmentInterval (10s) for crash-safe recording files
+// - #287 Strict minimum frame interval gating for 60+ FPS accuracy
+// - #288 Low disk space guard (500 MB start check, 250 MB live auto-stop)
+// - #220 Live microphone mute/unmute toggle
+// - #286 Native ScreenCaptureKit microphone capture (macOS 15+)
 // ============================================================================
+
+static const uint64_t kQRMinStartFreeBytes = 500ULL * 1024ULL * 1024ULL;
+static const uint64_t kQRMinRuntimeFreeBytes = 250ULL * 1024ULL * 1024ULL;
 
 @interface QRRecorderEngine : NSObject <SCStreamDelegate, SCStreamOutput>
 
@@ -302,10 +453,14 @@ char *qr_list_audio_devices_json(void) {
 @property (nonatomic, assign) BOOL isAudioOnly;
 @property (nonatomic, assign) BOOL writerStarted;
 @property (nonatomic, assign) BOOL isPaused;
+@property (nonatomic, assign) BOOL isMicMuted;
 @property (nonatomic, assign) BOOL needsResumeOffset;
 @property (nonatomic, assign) BOOL hasLastPTS;
 @property (nonatomic, assign) CMTime lastPTS;
+@property (nonatomic, assign) CMTime lastAcceptedVideoPTS;
+@property (nonatomic, assign) CMTime minFrameDuration;
 @property (nonatomic, assign) CMTime timeOffset;
+@property (nonatomic, assign) BOOL lowDiskTriggered;
 
 @property (nonatomic, assign) uint64_t frameCount;
 @property (nonatomic, assign) uint64_t audioSampleCount;
@@ -319,6 +474,7 @@ char *qr_list_audio_devices_json(void) {
 - (NSString *)startWithParams:(NSDictionary *)params;
 - (NSString *)pause;
 - (NSString *)resume;
+- (void)setMicMuted:(BOOL)muted;
 - (NSDictionary *)stop;
 - (NSDictionary *)statusDict;
 
@@ -342,6 +498,8 @@ char *qr_list_audio_devices_json(void) {
         _phase = @"idle";
         _timeOffset = kCMTimeZero;
         _lastPTS = kCMTimeZero;
+        _lastAcceptedVideoPTS = kCMTimeInvalid;
+        _minFrameDuration = CMTimeMake(1, 60);
     }
     return self;
 }
@@ -349,15 +507,22 @@ char *qr_list_audio_devices_json(void) {
 - (void)resetCounters {
     self.writerStarted = NO;
     self.isPaused = NO;
+    self.isMicMuted = NO;
     self.needsResumeOffset = NO;
     self.hasLastPTS = NO;
+    self.lowDiskTriggered = NO;
     self.lastPTS = kCMTimeZero;
+    self.lastAcceptedVideoPTS = kCMTimeInvalid;
     self.timeOffset = kCMTimeZero;
     self.frameCount = 0;
     self.audioSampleCount = 0;
     self.lastError = nil;
     self.pausedAccumulated = 0;
     self.pauseStartWallTime = 0;
+}
+
+- (void)setMicMuted:(BOOL)muted {
+    self.isMicMuted = muted;
 }
 
 - (NSDictionary *)videoSettingsForCodec:(NSString *)codec
@@ -391,9 +556,7 @@ char *qr_list_audio_devices_json(void) {
     settings[AVVideoCodecKey] = avCodec;
     settings[AVVideoWidthKey] = @(width);
     settings[AVVideoHeightKey] = @(height);
-    if (compression) {
-        settings[AVVideoCompressionPropertiesKey] = compression;
-    }
+    if (compression) settings[AVVideoCompressionPropertiesKey] = compression;
     return settings;
 }
 
@@ -417,6 +580,13 @@ char *qr_list_audio_devices_json(void) {
         return [NSString stringWithFormat:@"Failed to create output directory: %@", fsErr.localizedDescription];
     }
 
+    // PR #288: Low disk space guard before starting recording.
+    uint64_t freeBytes = qr_free_disk_bytes_for_path(parentDir);
+    if (freeBytes > 0 && freeBytes < kQRMinStartFreeBytes) {
+        double freeMB = (double)freeBytes / (1024.0 * 1024.0);
+        return [NSString stringWithFormat:@"Insufficient disk space (%.0f MB free). At least 500 MB is required to start recording.", freeMB];
+    }
+
     NSError *scErr = nil;
     SCShareableContent *content = qr_fetch_shareable_content(&scErr);
     if (!content || content.displays.count == 0) {
@@ -428,14 +598,9 @@ char *qr_list_audio_devices_json(void) {
     uint32_t displayID = [target[@"display_id"] unsignedIntValue];
     SCDisplay *display = nil;
     for (SCDisplay *d in content.displays) {
-        if (d.displayID == displayID) {
-            display = d;
-            break;
-        }
+        if (d.displayID == displayID) { display = d; break; }
     }
-    if (!display) {
-        display = content.displays.firstObject;
-    }
+    if (!display) display = content.displays.firstObject;
 
     double scale = [params[@"scale_factor"] doubleValue];
     if (scale <= 0) scale = 1.0;
@@ -450,6 +615,7 @@ char *qr_list_audio_devices_json(void) {
     BOOL includeMenuBar = params[@"include_menu_bar"] ? [params[@"include_menu_bar"] boolValue] : YES;
     uint32_t fps = [params[@"fps"] unsignedIntValue];
     if (fps < 10) fps = 60;
+    if (fps > 120) fps = 120;
     uint64_t bitrate = [params[@"bitrate_bps"] unsignedLongLongValue];
     if (bitrate < 1000000) bitrate = 12000000;
     NSString *codec = params[@"codec"] ?: @"h264";
@@ -474,14 +640,9 @@ char *qr_list_audio_devices_json(void) {
         uint32_t winID = [target[@"window_id"] unsignedIntValue];
         SCWindow *found = nil;
         for (SCWindow *w in content.windows) {
-            if (w.windowID == winID) {
-                found = w;
-                break;
-            }
+            if (w.windowID == winID) { found = w; break; }
         }
-        if (!found) {
-            return [NSString stringWithFormat:@"Window %u not found.", winID];
-        }
+        if (!found) return [NSString stringWithFormat:@"Window %u not found.", winID];
         filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:found];
         width = (uint32_t)(found.frame.size.width * effectiveScale);
         height = (uint32_t)(found.frame.size.height * effectiveScale);
@@ -493,9 +654,7 @@ char *qr_list_audio_devices_json(void) {
                 [includedApps addObject:app];
             }
         }
-        if (includedApps.count == 0) {
-            return [NSString stringWithFormat:@"Application %@ not found.", bundleID];
-        }
+        if (includedApps.count == 0) return [NSString stringWithFormat:@"Application %@ not found.", bundleID];
         filter = [[SCContentFilter alloc] initWithDisplay:display
                                      includingApplications:includedApps
                                           exceptingWindows:@[]];
@@ -505,9 +664,7 @@ char *qr_list_audio_devices_json(void) {
         double ry = [rectDict[@"y"] doubleValue];
         double rw = [rectDict[@"width"] doubleValue];
         double rh = [rectDict[@"height"] doubleValue];
-        if (rw < 16 || rh < 16) {
-            return @"Selected area is too small.";
-        }
+        if (rw < 16 || rh < 16) return @"Selected area is too small.";
         sourceRect = CGRectMake(rx, ry, rw, rh);
         width = (uint32_t)(rw * effectiveScale);
         height = (uint32_t)(rh * effectiveScale);
@@ -526,11 +683,8 @@ char *qr_list_audio_devices_json(void) {
         }
     }
 
-    // Ensure even dimensions for H.264/HEVC encoders.
-    width = (width / 2) * 2;
-    height = (height / 2) * 2;
-    if (width < 2) width = 2;
-    if (height < 2) height = 2;
+    width = MAX(2, (width / 2) * 2);
+    height = MAX(2, (height / 2) * 2);
 
     NSURL *fileURL = [NSURL fileURLWithPath:outputPath];
     [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
@@ -547,6 +701,10 @@ char *qr_list_audio_devices_json(void) {
     if (!self.writer || writerErr) {
         return [NSString stringWithFormat:@"Failed to create AVAssetWriter: %@", writerErr.localizedDescription];
     }
+    // PR #276: Periodic movie fragments keep recordings recoverable on crash/force-quit.
+    if (!isAudioOnly) {
+        self.writer.movieFragmentInterval = CMTimeMake(10, 1);
+    }
 
     [self resetCounters];
     self.isAudioOnly = isAudioOnly;
@@ -554,13 +712,10 @@ char *qr_list_audio_devices_json(void) {
     self.codecName = isAudioOnly ? @"aac" : codec;
     self.outWidth = isAudioOnly ? 0 : width;
     self.outHeight = isAudioOnly ? 0 : height;
+    self.minFrameDuration = CMTimeMake(1, (int32_t)fps);
 
     if (!isAudioOnly) {
-        NSDictionary *videoSettings = [self videoSettingsForCodec:codec
-                                                            width:width
-                                                           height:height
-                                                              fps:fps
-                                                          bitrate:bitrate];
+        NSDictionary *videoSettings = [self videoSettingsForCodec:codec width:width height:height fps:fps bitrate:bitrate];
         self.videoInput = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:videoSettings];
         self.videoInput.expectsMediaDataInRealTime = YES;
         if ([self.writer canAddInput:self.videoInput]) {
@@ -579,9 +734,7 @@ char *qr_list_audio_devices_json(void) {
         };
         self.audioInput = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:audioSettings];
         self.audioInput.expectsMediaDataInRealTime = YES;
-        if ([self.writer canAddInput:self.audioInput]) {
-            [self.writer addInput:self.audioInput];
-        }
+        if ([self.writer canAddInput:self.audioInput]) [self.writer addInput:self.audioInput];
     }
 
     if (@available(macOS 15.0, *)) {
@@ -594,9 +747,7 @@ char *qr_list_audio_devices_json(void) {
             };
             self.micInput = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:micSettings];
             self.micInput.expectsMediaDataInRealTime = YES;
-            if ([self.writer canAddInput:self.micInput]) {
-                [self.writer addInput:self.micInput];
-            }
+            if ([self.writer canAddInput:self.micInput]) [self.writer addInput:self.micInput];
         }
     }
 
@@ -611,17 +762,13 @@ char *qr_list_audio_devices_json(void) {
     cfg.sampleRate = 48000;
     cfg.channelCount = 2;
 
-    if (!CGRectIsEmpty(sourceRect)) {
-        cfg.sourceRect = sourceRect;
-    }
+    if (!CGRectIsEmpty(sourceRect)) cfg.sourceRect = sourceRect;
 
     if (@available(macOS 15.0, *)) {
         if (captureMic) {
             cfg.captureMicrophone = YES;
             NSString *micID = params[@"microphone_device_id"];
-            if (micID.length > 0) {
-                cfg.microphoneCaptureDeviceID = micID;
-            }
+            if (micID.length > 0) cfg.microphoneCaptureDeviceID = micID;
         }
     }
 
@@ -633,15 +780,11 @@ char *qr_list_audio_devices_json(void) {
     NSError *addErr = nil;
     if (!isAudioOnly) {
         [self.stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self.sampleQueue error:&addErr];
-        if (addErr) {
-            return [NSString stringWithFormat:@"Failed to add video stream output: %@", addErr.localizedDescription];
-        }
+        if (addErr) return [NSString stringWithFormat:@"Failed to add video stream output: %@", addErr.localizedDescription];
     }
     if (captureSysAudio || isAudioOnly) {
         [self.stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:self.sampleQueue error:&addErr];
-        if (addErr) {
-            return [NSString stringWithFormat:@"Failed to add audio stream output: %@", addErr.localizedDescription];
-        }
+        if (addErr) return [NSString stringWithFormat:@"Failed to add audio stream output: %@", addErr.localizedDescription];
     }
     if (@available(macOS 15.0, *)) {
         if (captureMic && self.micInput) {
@@ -669,9 +812,7 @@ char *qr_list_audio_devices_json(void) {
 }
 
 - (NSString *)pause {
-    if (![self.phase isEqualToString:@"recording"]) {
-        return @"Not currently recording.";
-    }
+    if (![self.phase isEqualToString:@"recording"]) return @"Not currently recording.";
     self.isPaused = YES;
     self.pauseStartWallTime = [[NSDate date] timeIntervalSince1970];
     self.phase = @"paused";
@@ -679,9 +820,7 @@ char *qr_list_audio_devices_json(void) {
 }
 
 - (NSString *)resume {
-    if (![self.phase isEqualToString:@"paused"]) {
-        return @"Recording is not paused.";
-    }
+    if (![self.phase isEqualToString:@"paused"]) return @"Recording is not paused.";
     if (self.pauseStartWallTime > 0) {
         self.pausedAccumulated += ([[NSDate date] timeIntervalSince1970] - self.pauseStartWallTime);
         self.pauseStartWallTime = 0;
@@ -693,17 +832,13 @@ char *qr_list_audio_devices_json(void) {
 }
 
 - (NSDictionary *)stop {
-    if ([self.phase isEqualToString:@"idle"]) {
-        return [self statusDict];
-    }
+    if ([self.phase isEqualToString:@"idle"]) return [self statusDict];
     self.phase = @"finalizing";
 
     if (self.stream) {
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         [self.stream stopCaptureWithCompletionHandler:^(NSError * _Nullable error) {
-            if (error) {
-                self.lastError = error.localizedDescription;
-            }
+            if (error) self.lastError = error.localizedDescription;
             dispatch_semaphore_signal(sem);
         }];
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
@@ -711,15 +846,9 @@ char *qr_list_audio_devices_json(void) {
     }
 
     dispatch_sync(self.sampleQueue, ^{
-        if (self.videoInput) {
-            [self.videoInput markAsFinished];
-        }
-        if (self.audioInput) {
-            [self.audioInput markAsFinished];
-        }
-        if (self.micInput) {
-            [self.micInput markAsFinished];
-        }
+        if (self.videoInput) [self.videoInput markAsFinished];
+        if (self.audioInput) [self.audioInput markAsFinished];
+        if (self.micInput) [self.micInput markAsFinished];
     });
 
     if (self.writer && self.writerStarted) {
@@ -740,12 +869,23 @@ char *qr_list_audio_devices_json(void) {
     self.audioInput = nil;
     self.micInput = nil;
     self.isPaused = NO;
+    self.isMicMuted = NO;
     self.phase = @"idle";
 
     return [self statusDict];
 }
 
 - (NSDictionary *)statusDict {
+    // PR #288: Periodic live low disk space auto-stop check.
+    uint64_t freeBytes = qr_free_disk_bytes_for_path(self.outputPath);
+    if ([self.phase isEqualToString:@"recording"] && !self.lowDiskTriggered && freeBytes > 0 && freeBytes < kQRMinRuntimeFreeBytes) {
+        self.lowDiskTriggered = YES;
+        self.lastError = @"Recording stopped automatically: disk space dropped below 250 MB.";
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            [self stop];
+        });
+    }
+
     double elapsed = 0;
     if ([self.phase isEqualToString:@"recording"]) {
         elapsed = [[NSDate date] timeIntervalSince1970] - self.startWallTime - self.pausedAccumulated;
@@ -771,14 +911,14 @@ char *qr_list_audio_devices_json(void) {
         @"height": @(self.outHeight),
         @"codec": self.codecName ?: [NSNull null],
         @"last_error": self.lastError ?: [NSNull null],
+        @"is_mic_muted": [NSNumber numberWithBool:self.isMicMuted],
+        @"free_disk_bytes": @(freeBytes),
     };
 }
 
 - (CMSampleBufferRef)adjustSampleBuffer:(CMSampleBufferRef)sampleBuffer byOffset:(CMTime)offset {
     CMItemCount count = 0;
-    if (CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, 0, nil, &count) != noErr || count == 0) {
-        return NULL;
-    }
+    if (CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, 0, nil, &count) != noErr || count == 0) return NULL;
     CMSampleTimingInfo *timing = (CMSampleTimingInfo *)malloc(sizeof(CMSampleTimingInfo) * (size_t)count);
     if (!timing) return NULL;
     if (CMSampleBufferGetSampleTimingInfoArray(sampleBuffer, count, timing, &count) != noErr) {
@@ -798,9 +938,7 @@ char *qr_list_audio_devices_json(void) {
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
-    if (!CMSampleBufferDataIsReady(sampleBuffer) || self.isPaused || !self.writer) {
-        return;
-    }
+    if (!CMSampleBufferDataIsReady(sampleBuffer) || self.isPaused || !self.writer) return;
 
     CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
 
@@ -811,7 +949,14 @@ char *qr_list_audio_devices_json(void) {
         if (attachments && CFArrayGetCount(attachments) > 0) {
             CFDictionaryRef dict = CFArrayGetValueAtIndex(attachments, 0);
             NSNumber *statusNum = (__bridge NSNumber *)CFDictionaryGetValue(dict, SCStreamFrameInfoStatus);
-            if (statusNum && statusNum.integerValue != SCFrameStatusComplete) {
+            if (statusNum && statusNum.integerValue != SCFrameStatusComplete) return;
+        }
+
+        // PR #287: Guard against excessive output frame rates above target FPS.
+        if (CMTIME_IS_VALID(self.lastAcceptedVideoPTS) && !self.needsResumeOffset) {
+            double delta = CMTimeGetSeconds(CMTimeSubtract(pts, self.lastAcceptedVideoPTS));
+            double minSec = CMTimeGetSeconds(self.minFrameDuration);
+            if (minSec > 0 && delta >= 0 && delta < (minSec * 0.90)) {
                 return;
             }
         }
@@ -831,23 +976,19 @@ char *qr_list_audio_devices_json(void) {
         BOOL shouldRelease = NO;
         if (CMTimeCompare(self.timeOffset, kCMTimeZero) > 0) {
             CMSampleBufferRef adjusted = [self adjustSampleBuffer:sampleBuffer byOffset:self.timeOffset];
-            if (adjusted) {
-                outBuf = adjusted;
-                shouldRelease = YES;
-            }
+            if (adjusted) { outBuf = adjusted; shouldRelease = YES; }
         }
 
         if (self.videoInput.isReadyForMoreMediaData) {
             if ([self.videoInput appendSampleBuffer:outBuf]) {
                 self.frameCount++;
                 self.lastPTS = pts;
+                self.lastAcceptedVideoPTS = pts;
                 self.hasLastPTS = YES;
             }
         }
 
-        if (shouldRelease) {
-            CFRelease(outBuf);
-        }
+        if (shouldRelease) CFRelease(outBuf);
         return;
     }
 
@@ -857,37 +998,29 @@ char *qr_list_audio_devices_json(void) {
             self.writerStarted = YES;
         }
         if (self.writerStarted && self.audioInput.isReadyForMoreMediaData) {
-            if ([self.audioInput appendSampleBuffer:sampleBuffer]) {
-                self.audioSampleCount++;
-            }
+            if ([self.audioInput appendSampleBuffer:sampleBuffer]) self.audioSampleCount++;
         }
         return;
     }
 
     if (@available(macOS 15.0, *)) {
-        if (type == SCStreamOutputTypeMicrophone && self.micInput) {
+        if (type == SCStreamOutputTypeMicrophone && self.micInput && !self.isMicMuted) {
             if (self.writerStarted && self.micInput.isReadyForMoreMediaData) {
-                if ([self.micInput appendSampleBuffer:sampleBuffer]) {
-                    self.audioSampleCount++;
-                }
+                if ([self.micInput appendSampleBuffer:sampleBuffer]) self.audioSampleCount++;
             }
         }
     }
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    if (error) {
-        self.lastError = error.localizedDescription;
-    }
+    if (error) self.lastError = error.localizedDescription;
 }
 
 @end
 
 char *qr_start_recording(const char *params_json) {
     @autoreleasepool {
-        if (!params_json) {
-            return strdup("Missing parameters JSON.");
-        }
+        if (!params_json) return strdup("Missing parameters JSON.");
         NSData *data = [NSData dataWithBytes:params_json length:strlen(params_json)];
         NSError *err = nil;
         NSDictionary *params = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
@@ -910,6 +1043,12 @@ char *qr_resume_recording(void) {
     @autoreleasepool {
         NSString *msg = [[QRRecorderEngine shared] resume];
         return msg ? qr_dup_nsstring(msg) : NULL;
+    }
+}
+
+void qr_set_mic_muted(int muted) {
+    @autoreleasepool {
+        [[QRRecorderEngine shared] setMicMuted:(muted != 0)];
     }
 }
 

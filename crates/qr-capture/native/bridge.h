@@ -38,6 +38,9 @@ char *qr_pause_recording(void);
 /// Resumes the paused recording session. Returns NULL on success or error message.
 char *qr_resume_recording(void);
 
+/// Mutes or unmutes microphone capture during an active recording (PR #220).
+void qr_set_mic_muted(int muted);
+
 /// Stops the active recording session and finalizes the output file.
 /// Returns JSON RecordingStatus.
 char *qr_stop_recording_json(void);

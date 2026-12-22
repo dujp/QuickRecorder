@@ -19,6 +19,7 @@ extern "C" {
     fn qr_start_recording(params_json: *const c_char) -> *mut c_char;
     fn qr_pause_recording() -> *mut c_char;
     fn qr_resume_recording() -> *mut c_char;
+    fn qr_set_mic_muted(muted: i32);
     fn qr_stop_recording_json() -> *mut c_char;
     fn qr_get_status_json() -> *mut c_char;
 }
@@ -201,6 +202,19 @@ pub fn resume_recording() -> Result<RecordingStatus, QrError> {
     #[cfg(not(target_os = "macos"))]
     {
         Err(QrError::Capture("macOS only".into()))
+    }
+}
+
+pub fn set_mic_muted(muted: bool) -> Result<RecordingStatus, QrError> {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { qr_set_mic_muted(if muted { 1 } else { 0 }) };
+        status()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = muted;
+        Ok(RecordingStatus::default())
     }
 }
 
